@@ -1,3 +1,5 @@
+import { overallTranslationPercent, translationStatus } from './translation-status.js'
+
 const REPO = '/repos/OpenTubeX/OpenTubeX'
 
 async function github(path, env, fetch) {
@@ -59,6 +61,9 @@ export const githubSources = {
   },
   async license(env, fetch) {
     return { message: (await github(REPO, env, fetch)).license?.spdx_id }
+  },
+  async translations(env, fetch) {
+    return { message: `${overallTranslationPercent(await translationStatus(env, fetch))}%` }
   }
 }
 
@@ -67,7 +72,6 @@ export default {
   "e2e": "https://img.shields.io/github/actions/workflow/status/OpenTubeX/OpenTubeX/e2e.yml.json?branch=development",
   "codeql": "https://img.shields.io/github/actions/workflow/status/OpenTubeX/OpenTubeX/codeql.yml.json?branch=development",
   "scorecard": "https://img.shields.io/ossf-scorecard/github.com/OpenTubeX/OpenTubeX.json",
-  "translations": "https://img.shields.io/weblate/progress/opentubex.json?server=https%3A%2F%2Fhosted.weblate.org",
   "fluxer": "https://img.shields.io/badge/dynamic/json.json?url=https%3A%2F%2Fapi.fluxer.app%2Finvites%2FPHdJoM1G&query=%24.member_count&suffix=+members",
   "aur": "https://img.shields.io/aur/version/opentubex-bin.json"
 }

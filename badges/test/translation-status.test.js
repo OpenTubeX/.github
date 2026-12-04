@@ -1,65 +1,87 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { handleRequest } from '../src/index.js'
-import { renderTranslationStatus, translationStatus, weblateUrl } from '../src/translation-status.js'
+import { crowdinApiBase, renderTranslationStatus, translationStatus } from '../src/translation-status.js'
 
-const language = (name, translated, total = 3635) => ({ name, code: name.slice(0, 2), total, translated, translated_percent: 0 })
-const pages = {
-  [weblateUrl]: { count: 3, next: `${weblateUrl}?page=2`, results: [language('German', 3634), language('English (United States)', 3635)] },
-  [`${weblateUrl}?page=2`]: { count: 3, next: null, results: [language('Afrikaans', 763)] }
+const env = { CROWDIN_TOKEN: 'secret', CROWDIN_PROJECT_ID: '123456' }
+const projectUrl = `${crowdinApiBase}/123456`
+const progressUrl = `${crowdinApiBase}/123456/languages/progress?limit=500&offset=0`
+const entry = (languageId, translated, total = 3635) => ({ data: { languageId, phrases: { total, translated } } })
+const responses = {
+  [projectUrl]: {
+    data: {
+      targetLanguages: [
+        { id: 'de', name: 'German' },
+        { id: 'en-GB', name: 'English, United Kingdom' },
+        { id: 'af', name: 'Afrikaans' }
+      ]
+    }
+  },
+  [progressUrl]: {
+    data: [entry('de', 3634), entry('en-GB', 3635), entry('af', 763)]
+  }
 }
 
-test('translation status follows Weblate pages, sorts by name and sends the configured token', async () => {
+test('translation status reads Crowdin target languages and progress with Bearer auth', async () => {
   const calls = []
-  const languages = await translationStatus({ WEBLATE_TOKEN: 'secret' }, async (url, options) => {
-    calls.push(options.headers.Authorization)
-    return Response.json(pages[url])
+  const languages = await translationStatus(env, async (url, options) => {
+    calls.push({ url, auth: options.headers.Authorization })
+    return Response.json(responses[url])
   })
-  assert.deepEqual(languages.map(({ name }) => name), ['Afrikaans', 'English (United States)', 'German'])
-  assert.deepEqual(calls, ['Token secret', 'Token secret'])
-  await translationStatus({}, async (url, options) => {
-    assert.equal(options.headers.Authorization, undefined)
-    return Response.json(pages[url])
-  })
+  assert.deepEqual(languages.map(({ name }) => name), ['Afrikaans', 'English, United Kingdom', 'German'])
+  assert.deepEqual(calls, [
+    { url: projectUrl, auth: 'Bearer secret' },
+    { url: progressUrl, auth: 'Bearer secret' }
+  ])
 })
 
-test('translation status rejects failures, invalid statistics and foreign or endless pagination', async () => {
-  for (const response of [
+test('translation status rejects missing config, failures and invalid progress payloads', async () => {
+  await assert.rejects(translationStatus({}, async () => Response.json({})))
+  await assert.rejects(translationStatus({ CROWDIN_TOKEN: 'secret', CROWDIN_PROJECT_ID: 'abc' }, async () => Response.json({})))
+  for (const progressResponse of [
     new Response('', { status: 429 }),
-    Response.json({ results: [] }),
-    Response.json({ next: null, results: [language('German', 4000)] }),
-    Response.json({ next: null, results: [{ ...language('German', 1), name: '' }] }),
-    Response.json({ next: null, results: [{ ...language('German', 1), total: -1 }] }),
-    Response.json({ next: 'https://example.com/api/', results: [language('German', 1)] }),
-    Response.json({ next: weblateUrl, results: [language('German', 1)] })
-  ]) await assert.rejects(translationStatus({}, async () => response.clone()))
+    Response.json({ data: [] }),
+    Response.json({ data: [entry('de', 4000)] }),
+    Response.json({ data: [{ data: { languageId: '', phrases: { total: 10, translated: 1 } } }] }),
+    Response.json({ data: [entry('de', 1, -1)] })
+  ]) {
+    await assert.rejects(translationStatus(env, async url =>
+      url === projectUrl ? Response.json(responses[projectUrl]) : progressResponse.clone()
+    ))
+  }
 })
 
 test('translation status shows rounded-down totals for every language', () => {
-  const svg = renderTranslationStatus([language('German', 3634), language('Afrikaans', 0), language('Lao', 0, 0)])
+  const svg = renderTranslationStatus([
+    { name: 'German', translated: 3634, total: 3635 },
+    { name: 'Afrikaans', translated: 0, total: 3635 },
+    { name: 'Lao', translated: 0, total: 0 }
+  ])
   assert.match(svg, /<title>Translation status: 49% translated into 3 languages<\/title>/)
+  assert.match(svg, /on Crowdin/)
   assert.equal((svg.match(/<clipPath /g) ?? []).length, 3)
   assert.ok(!/<text|NaN|Infinity|undefined/.test(svg))
   assert.match(renderTranslationStatus(null, 'light'), /<title>Translation status: Unavailable<\/title>/)
 })
 
-test('translation status route renders both themes from one cached Weblate response each', async () => {
+test('translation status route renders both themes and badge from cached Crowdin responses', async () => {
   const entries = new Map()
   let calls = 0
   const dependencies = {
     cache: { match: async key => entries.get(key.url)?.clone(), put: async (key, response) => { entries.set(key.url, response) } },
-    fetch: async url => { calls++; return Response.json(pages[url]) }
+    fetch: async url => { calls++; return Response.json(responses[url]) }
   }
-  const request = async suffix => {
+  const request = async path => {
     const pending = []
-    const response = await handleRequest(new Request(`https://badges.example/translation-status${suffix}.svg`), {}, { waitUntil: promise => pending.push(promise) }, dependencies)
+    const response = await handleRequest(new Request(`https://badges.example${path}`), env, { waitUntil: promise => pending.push(promise) }, dependencies)
     await Promise.all(pending)
     return response
   }
-  const dark = await request('')
+  const dark = await request('/translation-status.svg')
   assert.equal(dark.headers.get('Cache-Control'), 'public, max-age=21600')
   assert.match(await dark.text(), /#0C0C0C/)
-  assert.match(await (await request('-light')).text(), /#FAF8F7/)
-  await request('')
-  assert.equal(calls, 4)
+  assert.match(await (await request('/translation-status-light.svg')).text(), /#FAF8F7/)
+  assert.match(await (await request('/translations.svg')).text(), /<title>Translated: 73%<\/title>/)
+  await request('/translation-status.svg')
+  assert.equal(calls, 6)
 })

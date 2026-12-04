@@ -1,50 +1,74 @@
 import { widgetThemes } from './widget-theme.js'
 import { text, icon } from './render.js'
 
-export const weblateUrl = 'https://hosted.weblate.org/api/components/opentubex/application/statistics/'
+export const crowdinApiBase = 'https://api.crowdin.com/api/v2/projects'
 
 const columns = 4
 const cellWidth = 166
 const cellHeight = 22
 const rowPitch = 27
-// Shorten Weblate's longest names so they fit a cell.
-const abbreviations = [[' Han script', ''], ['United Kingdom', 'UK'], ['United States', 'US']]
+// Shorten Crowdin's longest language names so they fit a cell.
+const abbreviations = [['United Kingdom', 'UK'], ['United States', 'US']]
 const gridTop = 92
+const pageSize = 500
 
 const isCount = value => Number.isSafeInteger(value) && value >= 0
 
-// Hosted Weblate allows 100 anonymous API requests per day and IP, which Workers
-// share with other customers. Set WEBLATE_TOKEN to a Hosted Weblate API key to
-// raise that limit.
+async function crowdinJson(url, token, fetch) {
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+      'User-Agent': 'opentubex-badges'
+    },
+    signal: AbortSignal.timeout(10000)
+  })
+  if (!response.ok) throw new Error(`Crowdin status ${response.status}`)
+  return response.json()
+}
+
+// Crowdin API v2 requires a read-only personal access token (CROWDIN_TOKEN) and
+// the numeric project ID (CROWDIN_PROJECT_ID).
 export async function translationStatus(env, fetch) {
+  const token = env.CROWDIN_TOKEN
+  const projectId = env.CROWDIN_PROJECT_ID ? String(env.CROWDIN_PROJECT_ID).trim() : ''
+  if (!token || !/^\d+$/.test(projectId)) throw new Error('Missing Crowdin configuration')
+  const project = await crowdinJson(`${crowdinApiBase}/${projectId}`, token, fetch)
+  if (!Array.isArray(project?.data?.targetLanguages)) throw new Error('Invalid Crowdin project')
+  const names = new Map()
+  for (const language of project.data.targetLanguages) {
+    if (typeof language?.id === 'string' && language.id && typeof language?.name === 'string' && language.name && language.name.length <= 64) {
+      names.set(language.id, language.name)
+    }
+  }
   const languages = []
-  for (let url = weblateUrl, page = 0; url; page++) {
-    if (page === 10 || !url.startsWith(weblateUrl)) throw new Error('Invalid Weblate pagination')
-    const response = await fetch(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'opentubex-badges',
-        ...(env.WEBLATE_TOKEN ? { Authorization: `Token ${env.WEBLATE_TOKEN}` } : {})
-      },
-      signal: AbortSignal.timeout(10000)
-    })
-    if (!response.ok) throw new Error(`Weblate status ${response.status}`)
-    const data = await response.json()
-    if (!Array.isArray(data?.results) || (data.next !== null && typeof data.next !== 'string')) throw new Error('Invalid Weblate statistics')
-    for (const { name, total, translated } of data.results) {
-      if (typeof name !== 'string' || !name || name.length > 64 || !isCount(total) || !isCount(translated) || translated > total) {
-        throw new Error('Invalid Weblate statistics')
+  for (let page = 0; page < 10; page++) {
+    const offset = page * pageSize
+    const progress = await crowdinJson(`${crowdinApiBase}/${projectId}/languages/progress?limit=${pageSize}&offset=${offset}`, token, fetch)
+    if (!Array.isArray(progress?.data)) throw new Error('Invalid Crowdin progress')
+    for (const item of progress.data) {
+      const entry = item?.data
+      const languageId = entry?.languageId
+      const total = entry?.phrases?.total
+      const translated = entry?.phrases?.translated
+      const name = typeof languageId === 'string' ? (names.get(languageId) ?? languageId) : ''
+      if (!name || name.length > 64 || !isCount(total) || !isCount(translated) || translated > total) {
+        throw new Error('Invalid Crowdin progress')
       }
       languages.push({ name, total, translated })
     }
-    url = data.next
+    if (progress.data.length < pageSize) break
+    if (page === 9) throw new Error('Crowdin pagination exceeded limit')
   }
-  if (!languages.length) throw new Error('No Weblate languages')
+  if (!languages.length) throw new Error('No Crowdin languages')
   return languages.sort((a, b) => a.name.localeCompare(b.name, 'en'))
 }
 
-// Round down like Weblate, so an almost finished language never shows 100%.
+// Round down so an almost finished language never shows 100%.
 const percent = (translated, total) => total ? Math.floor(translated / total * 100) : 0
+
+export const overallTranslationPercent = languages =>
+  percent(languages.reduce((sum, { translated }) => sum + translated, 0), languages.reduce((sum, { total }) => sum + total, 0))
 
 function fit(value, maxWidth, size, weight) {
   if (text(value, 0, 0, size, weight).width <= maxWidth) return value
@@ -57,10 +81,10 @@ export function renderTranslationStatus(languages, theme = 'dark') {
   const palette = widgetThemes[theme]
   const label = (value, x, y, size = 13, weight = 'Medium', color = palette.muted) => text(value, x, y, size, weight, color).svg
   const strings = languages ? Math.max(...languages.map(language => language.total)) : 0
-  const overall = languages ? percent(languages.reduce((sum, { translated }) => sum + translated, 0), languages.reduce((sum, { total }) => sum + total, 0)) : 0
+  const overall = languages ? overallTranslationPercent(languages) : 0
   const title = languages ? `Translation status: ${overall}% translated into ${languages.length} languages` : 'Translation status: Unavailable'
   let content = icon('translate', 26, 24, palette.accent, 22) + label('Translations', 60, 43, 21, 'SemiBold', palette.foreground)
-  content += label(languages ? `${strings.toLocaleString('en-US')} strings in ${languages.length} languages on Hosted Weblate` : 'Hosted Weblate', 26, 70)
+  content += label(languages ? `${strings.toLocaleString('en-US')} strings in ${languages.length} languages on Crowdin` : 'Crowdin', 26, 70)
   const count = languages ? `${overall}% translated` : 'Unavailable'
   const countText = text(count, 0, 0, 16, 'SemiBold', palette.countText)
   content += `<rect x="${690 - countText.width}" y="24" width="${countText.width + 24}" height="34" rx="10" fill="${palette.countBackground}"/>`
@@ -85,5 +109,5 @@ export function renderTranslationStatus(languages, theme = 'dark') {
   } else {
     content += label('Translation status is temporarily unavailable', 26, 108, 15)
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="740" height="${height}" viewBox="0 0 740 ${height}" role="img" aria-label="${title}"><title>${title}</title><desc>Share of source strings translated into each language on Hosted Weblate.</desc><defs><linearGradient id="ocean" x2="1" y2="1"><stop stop-color="${palette.backgroundStart}"/><stop offset="1" stop-color="${palette.backgroundEnd}"/></linearGradient></defs><rect x=".5" y=".5" width="739" height="${height - 1}" rx="12" fill="url(#ocean)" stroke="${palette.border}" stroke-opacity=".65"/>${content}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="740" height="${height}" viewBox="0 0 740 ${height}" role="img" aria-label="${title}"><title>${title}</title><desc>Share of source strings translated into each language on Crowdin.</desc><defs><linearGradient id="ocean" x2="1" y2="1"><stop stop-color="${palette.backgroundStart}"/><stop offset="1" stop-color="${palette.backgroundEnd}"/></linearGradient></defs><rect x=".5" y=".5" width="739" height="${height - 1}" rx="12" fill="url(#ocean)" stroke="${palette.border}" stroke-opacity=".65"/>${content}</svg>`
 }
