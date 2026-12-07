@@ -5,12 +5,13 @@ import { handleRequest } from '../src/index.js'
 import { renderStarHistory } from '../src/star-history.js'
 import { renderProjectActivity } from '../src/project-activity.js'
 import { renderTranslationStatus } from '../src/translation-status.js'
+import { renderContributors } from '../src/contributors.js'
 
 const activity = readFileSync(new URL('./fixtures/repobeats.svg', import.meta.url), 'utf8')
 const history = [{ time: 1700000000000, count: 3 }, { time: 1700604800000, count: 116 }]
 
 test('widget themes preserve all data and geometry, including empty and error states', () => {
-  for (const [render, values] of [[renderStarHistory, [history, [], null]], [renderProjectActivity, [activity, null]], [renderTranslationStatus, [[{ name: 'Norwegian Bokmål', total: 10, translated: 3 }], null]]]) {
+  for (const [render, values] of [[renderStarHistory, [history, [], null]], [renderProjectActivity, [activity, null]], [renderTranslationStatus, [[{ name: 'Norwegian Bokmål', total: 10, translated: 3 }], null]], [renderContributors, [{ groups: [{ label: 'Code', icon: 'code', people: [{ name: 'a', count: 1, image: null }] }] }, null]]]) {
     for (const value of values) {
       const dark = render(value)
       const light = render(value, 'light')
