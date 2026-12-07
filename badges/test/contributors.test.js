@@ -1,10 +1,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { contributors, renderContributors } from '../src/contributors.js'
+import { contributors, renderContributors, resetContributorsRetry } from '../src/contributors.js'
 import { handleRequest } from '../src/index.js'
 import { crowdinApiBase } from '../src/translation-status.js'
 
-const env = { GITHUB_TOKEN: 'github', CROWDIN_TOKEN: 'crowdin', CROWDIN_PROJECT_ID: '123456' }
+const config = { GITHUB_TOKEN: 'github', CROWDIN_TOKEN: 'crowdin', CROWDIN_PROJECT_ID: '123456' }
+// Workers KV with a counter, because Cloudflare counts KV calls as subrequests.
+function memoryKv() {
+  const entries = new Map()
+  const kv = {
+    operations: 0,
+    get: async (key, type) => { kv.operations++; const value = entries.get(key); return value === undefined ? null : type === 'json' ? JSON.parse(value) : value },
+    put: async (key, value) => { kv.operations++; entries.set(key, value) },
+    // Makes the stored record old enough to refresh again.
+    age: hours => { const record = JSON.parse(entries.get('contributors')); record.attemptedAt = 0; record.updatedAt -= hours * 3600 * 1000; entries.set('contributors', JSON.stringify(record)) }
+  }
+  return kv
+}
+const fresh = () => {
+  resetContributorsRetry()
+  return { ...config, CONTRIBUTORS: memoryKv() }
+}
 const avatar = id => `https://avatars.githubusercontent.com/u/${id}?s=64&v=4`
 const user = (login, id) => ({ __typename: 'User', login, avatarUrl: avatar(id) })
 const closedBy = (author, closer) => ({ author, timelineItems: { nodes: closer ? [{ closer: { __typename: closer } }] : [] } })
@@ -39,9 +55,10 @@ const memoryCache = () => {
   const entries = new Map()
   return { match: async key => entries.get(key.url)?.clone(), put: async (key, response) => { entries.set(key.url, response) } }
 }
+const env = config
 
 test('contributors credit merged pull requests, implemented issues and translators', async () => {
-  const { groups, incomplete } = await contributors(env, upstream(), memoryCache())
+  const { groups, incomplete } = await contributors(fresh(), upstream())
   const names = Object.fromEntries(groups.map(group => [group.id, group.people.map(person => `${person.name}:${person.count}:${person.weblate ?? 0}`)]))
   assert.deepEqual(names, {
     code: ['D3SOX:0:0', 'coder:2:0'],
@@ -57,36 +74,65 @@ test('contributors credit merged pull requests, implemented issues and translato
   assert.equal(groups[1].people.find(person => person.name === 'lol').image, null)
 })
 
-test('contributors stay within the Workers Free subrequest limit and finish from the avatar cache', async () => {
+test('contributor refreshes stay within the Workers Free subrequest limit and add missing avatars', async () => {
   const many = Array.from({ length: 60 }, (_, index) => ({ author: user(`person${index}`, 100 + index) }))
   pulls.push(...many)
   try {
-    const cache = memoryCache()
-    let operations = 0
-    // Cloudflare counts Cache API calls as subrequests as well.
-    const counted = { match: key => { operations++; return cache.match(key) }, put: (key, value) => { operations++; return cache.put(key, value) } }
+    const store = fresh()
     let data
-    let renders = 0
+    let refreshes = 0
     do {
       const calls = []
-      operations = 0
-      data = await contributors(env, upstream(calls), counted)
-      renders++
-      assert.ok(calls.length + operations <= 44, `${calls.length + operations} subrequests`)
-    } while (data.incomplete && renders < 10)
+      store.CONTRIBUTORS.operations = 0
+      resetContributorsRetry()
+      if (refreshes) store.CONTRIBUTORS.age(0)
+      data = await contributors(store, upstream(calls))
+      refreshes++
+      // The request handler adds up to four cache calls of its own.
+      assert.ok(calls.length + store.CONTRIBUTORS.operations <= 46, `${calls.length + store.CONTRIBUTORS.operations} subrequests`)
+      // Avatar-only refreshes reuse the stored data instead of asking GitHub and Crowdin again.
+      if (refreshes > 1) assert.ok(!calls.some(url => url.startsWith('https://api.')))
+    } while (data.incomplete && refreshes < 10)
     assert.equal(data.incomplete, false)
-    assert.equal(renders, 4)
+    assert.equal(refreshes, 3)
     assert.ok(data.groups.flatMap(group => group.people).every(person => person.image || ['G', 'lol'].includes(person.name)))
   } finally {
     pulls.splice(-many.length)
   }
 })
 
-test('contributors reject missing tokens and failed reports', async () => {
-  await assert.rejects(contributors({ ...env, GITHUB_TOKEN: '' }, upstream(), memoryCache()))
-  await assert.rejects(contributors({ ...env, CROWDIN_TOKEN: '' }, upstream(), memoryCache()))
+test('contributors serve the stored record at once and refresh old data in the background', async () => {
+  const store = fresh()
+  await contributors(store, upstream())
+  store.CONTRIBUTORS.age(7)
+  resetContributorsRetry()
+  pulls.push({ author: user('newcomer', 50) })
+  try {
+    const pending = []
+    const calls = []
+    const stale = await contributors(store, upstream(calls), { waitUntil: promise => pending.push(promise) })
+    assert.ok(!stale.groups[0].people.some(person => person.name === 'newcomer'))
+    assert.equal(pending.length, 1)
+    await Promise.all(pending)
+    resetContributorsRetry()
+    const updated = await contributors(store, upstream())
+    assert.ok(updated.groups[0].people.some(person => person.name === 'newcomer' && person.image))
+    // A failed refresh keeps serving the stored record.
+    store.CONTRIBUTORS.age(7)
+    resetContributorsRetry()
+    const kept = await contributors(store, async () => new Response('', { status: 503 }))
+    assert.ok(kept.groups[0].people.some(person => person.name === 'newcomer'))
+  } finally {
+    pulls.pop()
+  }
+})
+
+test('contributors reject missing configuration and failed reports without stored data', async () => {
+  await assert.rejects(contributors(config, upstream()))
+  await assert.rejects(contributors({ ...fresh(), GITHUB_TOKEN: '' }, upstream()))
+  await assert.rejects(contributors({ ...fresh(), CROWDIN_TOKEN: '' }, upstream()))
   const failing = upstream()
-  await assert.rejects(contributors(env, async (url, init) => url.endsWith('/reports/report-1') ? Response.json({ data: { status: 'failed' } }) : failing(url, init), memoryCache()))
+  await assert.rejects(contributors(fresh(), async (url, init) => url.endsWith('/reports/report-1') ? Response.json({ data: { status: 'failed' } }) : failing(url, init)))
 })
 
 test('contributors render one avatar or initial per person and count each person once', () => {
@@ -102,19 +148,18 @@ test('contributors render one avatar or initial per person and count each person
   assert.match(renderContributors(null, 'light'), /<title>Contributors: Unavailable<\/title>/)
 })
 
-test('contributors JSON lists profile and avatar URLs without fetching avatars and fails without data', async () => {
-  const calls = []
-  const request = async fetch => {
+test('contributors JSON lists profile and avatar URLs and fails without data', async () => {
+  const request = async (store, fetch) => {
     const pending = []
-    const response = await handleRequest(new Request('https://badges.example/contributors.json'), env, { waitUntil: promise => pending.push(promise) }, { cache: memoryCache(), fetch })
+    const response = await handleRequest(new Request('https://badges.example/contributors.json'), store, { waitUntil: promise => pending.push(promise) }, { cache: memoryCache(), fetch })
     await Promise.all(pending)
     return response
   }
-  const response = await request(upstream(calls))
+  const response = await request(fresh(), upstream())
   assert.equal(response.headers.get('Content-Type'), 'application/json; charset=utf-8')
   const { groups } = await response.json()
   assert.deepEqual(groups[0].people[1], { name: 'coder', url: 'https://github.com/coder', avatar: avatar(1), count: 2, weblate: 0, maintainer: false })
-  assert.ok(!calls.some(url => url.includes('avatars.githubusercontent.com')))
-  assert.equal((await request(async () => new Response('', { status: 503 }))).status, 503)
+  assert.ok(!JSON.stringify(groups).includes('data:'))
+  assert.equal((await request(fresh(), async () => new Response('', { status: 503 }))).status, 503)
   assert.equal((await handleRequest(new Request('https://badges.example/stars.json'), env, { waitUntil() {} })).status, 404)
 })

@@ -14,14 +14,16 @@ const weblateTranslators = [
   { name: 'G', url: 'https://hosted.weblate.org/user/gunit/', weblate: 2 },
   { name: 'Mountain Cairn', weblate: 1 }
 ]
-// Workers Free allows 50 subrequests per request, and cache reads and writes
-// count too. The data queries need up to 13 and the cache about 6, so each
-// render fetches at most this many avatars and later renders add the rest.
-const avatarFetchBudget = 20
-// All inlined avatars share one cache entry so they cost two cache operations
-// per render instead of two per avatar.
-const avatarCacheKey = 'https://opentubex-badges.internal/contributor-avatars.json'
-const avatarTtl = 7 * 86400
+// Workers Free allows 50 subrequests per request, and KV and cache calls count
+// too. A refresh needs up to 13 for the data and about 6 for storage, so it
+// fetches at most this many avatars and later refreshes add the rest.
+const avatarFetchBudget = 25
+// One KV record holds the data and the inlined avatars. Unlike the Cache API it
+// is shared by every Cloudflare location, so GitHub's image proxy gets a complete
+// image without waiting for GitHub and Crowdin.
+const recordKey = 'contributors'
+const refreshAfter = 6 * 3600 * 1000
+const retryAfter = 60 * 1000
 const maxAvatarBytes = 64 * 1024
 const avatarSize = 36
 const perRow = 16
@@ -139,16 +141,6 @@ function base64(bytes) {
   return btoa(binary)
 }
 
-async function readAvatars(cache) {
-  try {
-    const hit = await cache?.match(new Request(avatarCacheKey))
-    const avatars = hit ? await hit.json() : {}
-    return avatars && typeof avatars === 'object' ? avatars : {}
-  } catch {
-    return {}
-  }
-}
-
 async function fetchAvatar(url, fetch) {
   const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
   const type = response.headers.get('Content-Type')?.split(';')[0]
@@ -158,34 +150,9 @@ async function fetchAvatar(url, fetch) {
   return `data:${type};base64,${base64(bytes)}`
 }
 
-// GitHub renders README images without loading the resources they reference, so
-// every avatar is inlined as a data URL. Returns whether any are still missing.
-async function loadAvatars(people, fetch, cache) {
-  const cached = await readAvatars(cache)
-  const wanted = people.filter(person => typeof person.avatar === 'string' &&
-    /^https:\/\/(avatars\.githubusercontent\.com|crowdin-static\.cf-downloads\.crowdin\.com)\//.test(person.avatar))
-  const missing = [...new Set(wanted.map(person => person.avatar).filter(url => !cached[url]))]
-  const fetched = {}
-  await Promise.all(missing.slice(0, avatarFetchBudget).map(async url => {
-    try {
-      fetched[url] = await fetchAvatar(url, fetch)
-    } catch (error) {
-      console.error(`avatar: ${error.message}`)
-    }
-  }))
-  // Keep only the avatars that are still shown so departed URLs do not pile up.
-  const avatars = Object.fromEntries(wanted.map(person => [person.avatar, fetched[person.avatar] ?? cached[person.avatar]]).filter(([, image]) => image))
-  for (const person of people) person.image = avatars[person.avatar] ?? null
-  if (Object.keys(fetched).length) {
-    await cache?.put(new Request(avatarCacheKey), new Response(JSON.stringify(avatars), {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${avatarTtl}` }
-    }))
-  }
-  return wanted.some(person => !person.image)
-}
+const avatarHosts = /^https:\/\/(avatars\.githubusercontent\.com|crowdin-static\.cf-downloads\.crowdin\.com)\//
 
-// Pass avatars: false to get the avatar URLs without inlining them, as the website does.
-export async function contributors(env, fetch, cache, { avatars = true } = {}) {
+async function collectGroups(env, fetch) {
   const [pulls, issues, translators] = await Promise.all([
     search('is:pr is:merged', `PullRequest { ${author} }`, env, fetch),
     search('is:issue is:closed reason:completed', `Issue { ${author} timelineItems(itemTypes: CLOSED_EVENT, last: 1) { nodes { ... on ClosedEvent { closer { __typename } } } } }`, env, fetch),
@@ -201,9 +168,70 @@ export async function contributors(env, fetch, cache, { avatars = true } = {}) {
     { id: 'translations', label: 'Translations', icon: 'translate', people: ranked(tally(tally(new Map(), translators), weblateTranslators)) },
     { id: 'issues', label: 'Implemented ideas and bug reports', icon: 'discussion', people: ranked(tally(new Map(), githubPeople(implemented))) }
   ]
+  return groups
+}
+
+const people = groups => groups.flatMap(group => group.people)
+const wantedAvatars = groups => [...new Set(people(groups).map(person => person.avatar).filter(url => typeof url === 'string' && avatarHosts.test(url)))]
+
+// GitHub renders README images without loading the resources they reference, so
+// every avatar is inlined as a data URL.
+async function refresh(env, fetch, previous) {
+  const now = Date.now()
+  const fresh = previous && now - previous.updatedAt < refreshAfter
+  const groups = fresh ? previous.groups : await collectGroups(env, fetch)
+  const cached = previous?.avatars ?? {}
+  const wanted = wantedAvatars(groups)
+  const fetched = {}
+  await Promise.all(wanted.filter(url => !cached[url]).slice(0, avatarFetchBudget).map(async url => {
+    try {
+      fetched[url] = await fetchAvatar(url, fetch)
+    } catch (error) {
+      console.error(`avatar: ${error.message}`)
+    }
+  }))
+  // Keep only the avatars that are still shown so departed URLs do not pile up.
+  const avatars = Object.fromEntries(wanted.map(url => [url, fetched[url] ?? cached[url]]).filter(([, image]) => image))
+  const record = { groups, avatars, updatedAt: fresh ? previous.updatedAt : now, attemptedAt: now }
+  await env.CONTRIBUTORS.put(recordKey, JSON.stringify(record))
+  return record
+}
+
+let attemptedAt = 0
+
+// Serves the stored record and refreshes it in the background when it is old or
+// still misses avatars. Only the very first request waits for a refresh.
+async function loadRecord(env, fetch, ctx) {
+  if (!env.CONTRIBUTORS) throw new Error('Missing contributors store')
+  const record = await env.CONTRIBUTORS.get(recordKey, 'json')
+  const now = Date.now()
+  const incomplete = record && wantedAvatars(record.groups).some(url => !record.avatars[url])
+  const due = !record || incomplete || now - record.updatedAt > refreshAfter
+  if (!due || now - Math.max(attemptedAt, record?.attemptedAt ?? 0) < retryAfter) return record
+  attemptedAt = now
+  if (!record) return refresh(env, fetch, null)
+  const pending = refresh(env, fetch, record).catch(error => {
+    console.error(`contributors refresh: ${error.message}`)
+    return record
+  })
+  if (!ctx) return pending
+  ctx.waitUntil(pending)
+  return record
+}
+
+// Lets tests run refreshes back to back.
+export function resetContributorsRetry() {
+  attemptedAt = 0
+}
+
+// Pass avatars: false to get the avatar URLs without inlining them, as the website does.
+export async function contributors(env, fetch, ctx, { avatars = true } = {}) {
+  const record = await loadRecord(env, fetch, ctx)
+  if (!record) throw new Error('No contributors data')
+  const groups = record.groups.map(group => ({ ...group, people: group.people.map(person => ({ ...person })) }))
   if (!avatars) return { groups, incomplete: false }
-  const incomplete = await loadAvatars(groups.flatMap(group => group.people), fetch, cache)
-  return { groups, incomplete }
+  for (const person of people(groups)) person.image = record.avatars[person.avatar] ?? null
+  return { groups, incomplete: people(groups).some(person => !person.image && avatarHosts.test(person.avatar ?? '')) }
 }
 
 export function contributorsJson(data) {

@@ -49,7 +49,7 @@ export async function handleRequest(request, env, ctx, dependencies = {}) {
     'project-activity': { load: projectActivity, render: renderProjectActivity },
     'translation-status': { load: translationStatus, render: renderTranslationStatus },
     contributors: format === 'json'
-      ? { load: (env, fetch, cache) => contributors(env, fetch, cache, { avatars: false }), render: data => data && contributorsJson(data), type: 'application/json' }
+      ? { load: (env, fetch, ctx) => contributors(env, fetch, ctx, { avatars: false }), render: data => data && contributorsJson(data), type: 'application/json' }
       : { load: contributors, render: renderContributors }
   }[widgetKey] ?? null
   if (!key || (!widget && !Object.hasOwn(definitions, key))) return new Response('Badge not found', { status: 404 })
@@ -75,7 +75,7 @@ export async function handleRequest(request, env, ctx, dependencies = {}) {
     let svg
     let ttl = SUCCESS_TTL
     if (widget) {
-      data = await widget.load(env ?? {}, upstreamFetch, cache)
+      data = await widget.load(env ?? {}, upstreamFetch, ctx)
       svg = widget.render(data, theme)
       // Render again soon while avatars are still being cached.
       ttl = data?.incomplete ? ERROR_TTL : 21600
