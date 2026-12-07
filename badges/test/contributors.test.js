@@ -57,18 +57,25 @@ test('contributors credit merged pull requests, implemented issues and translato
   assert.equal(groups[1].people.find(person => person.name === 'lol').image, null)
 })
 
-test('contributors fetch at most the avatar budget per render and finish from the avatar cache', async () => {
-  const many = Array.from({ length: 40 }, (_, index) => ({ author: user(`person${index}`, 100 + index) }))
+test('contributors stay within the Workers Free subrequest limit and finish from the avatar cache', async () => {
+  const many = Array.from({ length: 60 }, (_, index) => ({ author: user(`person${index}`, 100 + index) }))
   pulls.push(...many)
   try {
     const cache = memoryCache()
-    const first = []
-    assert.equal((await contributors(env, upstream(first), cache)).incomplete, true)
-    assert.ok(first.length <= 50)
-    const second = []
-    const data = await contributors(env, upstream(second), cache)
+    let operations = 0
+    // Cloudflare counts Cache API calls as subrequests as well.
+    const counted = { match: key => { operations++; return cache.match(key) }, put: (key, value) => { operations++; return cache.put(key, value) } }
+    let data
+    let renders = 0
+    do {
+      const calls = []
+      operations = 0
+      data = await contributors(env, upstream(calls), counted)
+      renders++
+      assert.ok(calls.length + operations <= 44, `${calls.length + operations} subrequests`)
+    } while (data.incomplete && renders < 10)
     assert.equal(data.incomplete, false)
-    assert.ok(second.length < first.length)
+    assert.equal(renders, 4)
     assert.ok(data.groups.flatMap(group => group.people).every(person => person.image || ['G', 'lol'].includes(person.name)))
   } finally {
     pulls.splice(-many.length)

@@ -14,9 +14,13 @@ const weblateTranslators = [
   { name: 'G', url: 'https://hosted.weblate.org/user/gunit/', weblate: 2 },
   { name: 'Mountain Cairn', weblate: 1 }
 ]
-// Workers Free allows 50 subrequests per request. The data queries need about
-// ten; avatars beyond this budget appear on later renders from the avatar cache.
-const avatarFetchBudget = 30
+// Workers Free allows 50 subrequests per request, and cache reads and writes
+// count too. The data queries need up to 13 and the cache about 6, so each
+// render fetches at most this many avatars and later renders add the rest.
+const avatarFetchBudget = 20
+// All inlined avatars share one cache entry so they cost two cache operations
+// per render instead of two per avatar.
+const avatarCacheKey = 'https://opentubex-badges.internal/contributor-avatars.json'
 const avatarTtl = 7 * 86400
 const maxAvatarBytes = 64 * 1024
 const avatarSize = 36
@@ -108,7 +112,7 @@ async function crowdinTranslators(env, fetch) {
   })
   const id = report.data?.identifier
   if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('Invalid Crowdin report')
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     const status = (await crowdin(`/reports/${id}`, env, fetch)).data?.status
     if (status === 'finished') {
       const url = (await crowdin(`/reports/${id}/download`, env, fetch)).data?.url
@@ -124,7 +128,7 @@ async function crowdinTranslators(env, fetch) {
         }))
     }
     if (status === 'failed' || status === 'canceled') throw new Error('Crowdin report failed')
-    await new Promise(resolve => setTimeout(resolve, 500))
+    await new Promise(resolve => setTimeout(resolve, 1000))
   }
   throw new Error('Crowdin report timed out')
 }
@@ -135,41 +139,49 @@ function base64(bytes) {
   return btoa(binary)
 }
 
+async function readAvatars(cache) {
+  try {
+    const hit = await cache?.match(new Request(avatarCacheKey))
+    const avatars = hit ? await hit.json() : {}
+    return avatars && typeof avatars === 'object' ? avatars : {}
+  } catch {
+    return {}
+  }
+}
+
+async function fetchAvatar(url, fetch) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
+  const type = response.headers.get('Content-Type')?.split(';')[0]
+  if (!response.ok || !/^image\/(png|jpeg|gif|webp)$/.test(type)) throw new Error(`Avatar status ${response.status}`)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (bytes.length > maxAvatarBytes) throw new Error('Avatar too large')
+  return `data:${type};base64,${base64(bytes)}`
+}
+
 // GitHub renders README images without loading the resources they reference, so
-// every avatar is inlined as a data URL and cached on its own.
-async function loadAvatars(people, fetch, cache, budget) {
-  let missing = false
-  await Promise.all(people.map(async person => {
-    if (typeof person.avatar !== 'string' || !/^https:\/\/(avatars\.githubusercontent\.com|crowdin-static\.cf-downloads\.crowdin\.com)\//.test(person.avatar)) {
-      person.image = null
-      return
-    }
-    const key = new Request(person.avatar)
-    const hit = await cache?.match(key)
-    if (hit) {
-      person.image = await hit.text()
-      return
-    }
-    person.image = null
-    if (budget.remaining <= 0) {
-      missing = true
-      return
-    }
-    budget.remaining--
+// every avatar is inlined as a data URL. Returns whether any are still missing.
+async function loadAvatars(people, fetch, cache) {
+  const cached = await readAvatars(cache)
+  const wanted = people.filter(person => typeof person.avatar === 'string' &&
+    /^https:\/\/(avatars\.githubusercontent\.com|crowdin-static\.cf-downloads\.crowdin\.com)\//.test(person.avatar))
+  const missing = [...new Set(wanted.map(person => person.avatar).filter(url => !cached[url]))]
+  const fetched = {}
+  await Promise.all(missing.slice(0, avatarFetchBudget).map(async url => {
     try {
-      const response = await fetch(person.avatar, { signal: AbortSignal.timeout(10000) })
-      const type = response.headers.get('Content-Type')?.split(';')[0]
-      if (!response.ok || !/^image\/(png|jpeg|gif|webp)$/.test(type)) throw new Error(`Avatar status ${response.status}`)
-      const bytes = new Uint8Array(await response.arrayBuffer())
-      if (bytes.length > maxAvatarBytes) throw new Error('Avatar too large')
-      person.image = `data:${type};base64,${base64(bytes)}`
-      await cache?.put(key, new Response(person.image, { headers: { 'Cache-Control': `public, max-age=${avatarTtl}` } }))
+      fetched[url] = await fetchAvatar(url, fetch)
     } catch (error) {
       console.error(`avatar: ${error.message}`)
-      missing = true
     }
   }))
-  return missing
+  // Keep only the avatars that are still shown so departed URLs do not pile up.
+  const avatars = Object.fromEntries(wanted.map(person => [person.avatar, fetched[person.avatar] ?? cached[person.avatar]]).filter(([, image]) => image))
+  for (const person of people) person.image = avatars[person.avatar] ?? null
+  if (Object.keys(fetched).length) {
+    await cache?.put(new Request(avatarCacheKey), new Response(JSON.stringify(avatars), {
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${avatarTtl}` }
+    }))
+  }
+  return wanted.some(person => !person.image)
 }
 
 // Pass avatars: false to get the avatar URLs without inlining them, as the website does.
@@ -190,8 +202,7 @@ export async function contributors(env, fetch, cache, { avatars = true } = {}) {
     { id: 'issues', label: 'Implemented ideas and bug reports', icon: 'discussion', people: ranked(tally(new Map(), githubPeople(implemented))) }
   ]
   if (!avatars) return { groups, incomplete: false }
-  const budget = { remaining: avatarFetchBudget }
-  const incomplete = (await Promise.all(groups.map(group => loadAvatars(group.people, fetch, cache, budget)))).some(Boolean)
+  const incomplete = await loadAvatars(groups.flatMap(group => group.people), fetch, cache)
   return { groups, incomplete }
 }
 
