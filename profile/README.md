@@ -6,7 +6,7 @@
 
 ### YouTube, with more control.
 
-Highly customizable YouTube client for power users, with privacy in mind. Can also play from all [yt-dlp supported sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
+📺 Highly customizable, privacy-focused YouTube client for power users. Also follows Twitch, SoundCloud, PeerTube, podcasts, RSS, and [anything yt-dlp can play](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
 
 Watch without a Google account. Keep your library on your device. Make the interface yours.
 
