@@ -16,7 +16,7 @@ Watch without a Google account. Keep your library on your device. Make the inter
   </a>
 </p>
 
-[![Explore features](https://opentubex-badges.withered-flower-f0f2.workers.dev/features.svg)](https://opentubex.org/extra-features/)
+[![Explore features](https://opentubex-badges.withered-flower-f0f2.workers.dev/features.svg)](https://opentubex.org/features/)
 [![Join Matrix](https://opentubex-badges.withered-flower-f0f2.workers.dev/matrix-link.svg)](https://matrix.opentubex.org/)
 [![Join Fluxer](https://opentubex-badges.withered-flower-f0f2.workers.dev/fluxer-link.svg)](https://fluxer.opentubex.org/)
 
