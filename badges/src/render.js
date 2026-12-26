@@ -45,6 +45,7 @@ export const definitions = {
   release: { label: 'Release', icon: 'release' },
   license: { label: 'License', icon: 'license' },
   build: { label: 'Build', icon: 'build', workflow: true },
+  copr: { label: 'COPR build', icon: 'build', workflow: true },
   e2e: { label: 'E2E tests', icon: 'tests', workflow: true },
   codeql: { label: 'CodeQL', icon: 'shield', workflow: true },
   scorecard: { label: 'Scorecard', icon: 'gauge' },
@@ -54,7 +55,7 @@ export const definitions = {
   aur: { label: 'AUR', icon: 'arch' }
 }
 
-const states = {
+export const states = {
   passing: { background: '#1A7F37', foreground: '#FFFFFF', symbol: '<path d="m-3 0 2 2 4-4"/>' },
   failing: { background: '#FCE2E3', foreground: '#843C43', symbol: '<path d="m-2.5-2.5 5 5m-5 0 5-5"/>' },
   pending: { background: '#FFF1CB', foreground: '#725000', symbol: '<path d="M0-3v3l2 1"/><circle r="5"/>' },
@@ -87,11 +88,18 @@ export function icon(name, x, y, color, size) {
   return `<g transform="translate(${x} ${y}) scale(${size / 24})" fill="none" color="${color}" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</g>`
 }
 
+export function badgeFrame(name, width, height, content, kind) {
+  const cta = kind === 'cta'
+  const outline = kind === 'outline'
+  const radius = cta ? 12 : 10
+  const title = escapeXml(name)
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${title}"><title>${title}</title><defs><linearGradient id="ocean" x2="${cta ? 0 : 1}" y2="1"><stop stop-color="${cta ? '#C8202B' : '#1A1A1A'}"/><stop offset="1" stop-color="${cta ? '#F2663A' : '#2E1B19'}"/></linearGradient><clipPath id="corners"><rect width="${width}" height="${height}" rx="${radius}"/></clipPath></defs><g clip-path="url(#corners)"><rect width="${width}" height="${height}" fill="${outline ? '#FCEFED' : 'url(#ocean)'}"/>${content}</g><rect x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="${radius - .5}" fill="none" stroke="${outline ? '#EDC8C3' : cta ? '#FF6253' : '#5C3330'}" stroke-opacity=".65"/></svg>`
+}
+
 export function renderBadge(definition, value = definition.value, state) {
   const cta = definition.kind === 'cta'
   const outline = definition.kind === 'outline'
   const height = cta ? 44 : 32
-  const radius = cta ? 12 : 10
   const label = text(definition.label, cta ? 42 : 36, cta ? 27 : 20.5, cta ? 15 : 13, cta ? 'SemiBold' : 'Medium', outline ? '#2A1512' : cta ? '#FFFFFF' : '#F5F5F5')
   const split = Math.ceil((cta ? 42 : 36) + label.width + 13)
   let width = split + (cta ? 7 : 0)
@@ -105,6 +113,5 @@ export function renderBadge(definition, value = definition.value, state) {
     if (status) content += `<g transform="translate(${split + 17} 16)" fill="none" stroke="${foreground}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${status.symbol}</g>`
     content += message.svg
   }
-  const title = escapeXml(definition.label + (value !== undefined ? `: ${value}` : ''))
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${title}"><title>${title}</title><defs><linearGradient id="ocean" x2="${cta ? 0 : 1}" y2="1"><stop stop-color="${cta ? '#C8202B' : '#1A1A1A'}"/><stop offset="1" stop-color="${cta ? '#F2663A' : '#2E1B19'}"/></linearGradient><clipPath id="corners"><rect width="${width}" height="${height}" rx="${radius}"/></clipPath></defs><g clip-path="url(#corners)"><rect width="${width}" height="${height}" fill="${outline ? '#FCEFED' : 'url(#ocean)'}"/>${content}</g><rect x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="${radius - .5}" fill="none" stroke="${outline ? '#EDC8C3' : cta ? '#FF6253' : '#5C3330'}" stroke-opacity=".65"/></svg>`
+  return badgeFrame(definition.label + (value !== undefined ? `: ${value}` : ''), width, height, content, definition.kind)
 }

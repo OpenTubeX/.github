@@ -71,6 +71,7 @@ export default {
   "build": "https://img.shields.io/github/actions/workflow/status/OpenTubeX/OpenTubeX/build.yml.json?branch=development",
   "e2e": "https://img.shields.io/github/actions/workflow/status/OpenTubeX/OpenTubeX/e2e.yml.json?branch=development",
   "codeql": "https://img.shields.io/github/actions/workflow/status/OpenTubeX/OpenTubeX/codeql.yml.json?branch=development",
+  "copr": "https://img.shields.io/badge/dynamic/json.json?url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dd3sox%26projectname%3Dopentubex%26packagename%3Dopentubex%26with_latest_build%3DTrue&query=%24.builds.latest.state",
   "scorecard": "https://img.shields.io/ossf-scorecard/github.com/OpenTubeX/OpenTubeX.json",
   "fluxer": "https://img.shields.io/badge/dynamic/json.json?url=https%3A%2F%2Fapi.fluxer.app%2Finvites%2FPHdJoM1G&query=%24.member_count&suffix=+members",
   "aur": "https://img.shields.io/aur/version/opentubex-bin.json"

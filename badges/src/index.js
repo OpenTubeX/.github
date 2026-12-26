@@ -2,6 +2,7 @@ import { definitions, renderBadge } from './render.js'
 import { projectActivity, renderProjectActivity } from './project-activity.js'
 import { renderStarHistory } from './star-history.js'
 import { renderTranslationStatus, translationStatus } from './translation-status.js'
+import { packagingStatus, renderPackagingStatus } from './packaging-status.js'
 import { contributors, contributorsJson, renderContributors } from './contributors.js'
 import sources, { githubSources, starHistory } from './sources.js'
 
@@ -16,9 +17,9 @@ export function parseData(data, definition) {
   const message = data.message.trim()
   if (!message || message.length > 64) throw new Error('Invalid badge value')
   if (!definition.workflow) return { value: message }
-  if (/^(passing|success)$/i.test(message)) return { value: 'Passing', state: 'passing' }
-  if (/^(failing|failure|timed out|action required)$/i.test(message)) return { value: 'Failing', state: 'failing' }
-  if (/^(running|in progress|queued|pending|waiting|requested)$/i.test(message)) return { value: /queued|pending|waiting|requested/i.test(message) ? 'Queued' : 'Running', state: 'pending' }
+  if (/^(passing|success|succeeded)$/i.test(message)) return { value: 'Passing', state: 'passing' }
+  if (/^(failing|failure|failed|timed out|action required)$/i.test(message)) return { value: 'Failing', state: 'failing' }
+  if (/^(running|in progress|importing|starting|queued|pending|waiting|requested)$/i.test(message)) return { value: /queued|pending|waiting|requested/i.test(message) ? 'Queued' : 'Running', state: 'pending' }
   return { value: message[0].toUpperCase() + message.slice(1), state: 'unknown' }
 }
 
@@ -48,6 +49,7 @@ export async function handleRequest(request, env, ctx, dependencies = {}) {
     'star-history': { load: starHistory, render: renderStarHistory },
     'project-activity': { load: projectActivity, render: renderProjectActivity },
     'translation-status': { load: translationStatus, render: renderTranslationStatus },
+    'packaging-status': { load: packagingStatus, render: renderPackagingStatus },
     contributors: format === 'json'
       ? { load: (env, fetch, ctx) => contributors(env, fetch, ctx, { avatars: false }), render: data => data && contributorsJson(data), type: 'application/json' }
       : { load: contributors, render: renderContributors }

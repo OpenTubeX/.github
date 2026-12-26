@@ -105,6 +105,7 @@ test('workflow states retain their meaning and distinct presentation', () => {
   for (const [message, state, value] of [
     ['passing', 'passing', 'Passing'], ['success', 'passing', 'Passing'],
     ['failing', 'failing', 'Failing'], ['timed out', 'failing', 'Failing'],
+    ['succeeded', 'passing', 'Passing'], ['failed', 'failing', 'Failing'], ['importing', 'pending', 'Running'],
     ['in progress', 'pending', 'Running'], ['queued', 'pending', 'Queued'],
     ['cancelled', 'unknown', 'Cancelled'], ['no status', 'unknown', 'No status']
   ]) {
